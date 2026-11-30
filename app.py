@@ -254,6 +254,72 @@ def api_pseo_lead():
     return jsonify(ok=True)
 
 
+# --- car-site leads (tikrehev.co.il, a static site): saved to CSV and mailed; columns ready for routing to buyers ---
+CAR_LEADS_CSV = os.path.join(DATA, "car_leads.csv")
+CAR_FIELDS = ["time", "lead_id", "lead_type", "car", "year", "page", "name", "phone", "age", "coverage", "amount",
+              "status", "sold_to", "sold_price"]
+CAR_ORIGINS = {o.strip() for o in os.environ.get("CAR_LEAD_ORIGINS", "https://tikrehev.co.il,https://www.tikrehev.co.il").split(",") if o.strip()}
+CAR_TYPES = {"insurance": "ביטוח", "finance": "מימון"}
+
+
+@app.after_request
+def car_cors(resp):
+    if request.path == "/api/car-lead" and request.headers.get("Origin") in CAR_ORIGINS:
+        resp.headers["Access-Control-Allow-Origin"] = request.headers["Origin"]
+        resp.headers["Access-Control-Allow-Methods"] = "POST, OPTIONS"
+        resp.headers["Access-Control-Allow-Headers"] = "Content-Type"
+        resp.headers["Vary"] = "Origin"
+    return resp
+
+
+@app.route("/api/car-lead", methods=["POST", "OPTIONS"])
+def api_car_lead():
+    if request.method == "OPTIONS":
+        return "", 204
+    p = request.get_json(silent=True) or {}
+    get = lambda k, n=120: re.sub(r"[\r\n\t]+", " ", str(p.get(k, "") or "")).strip()[:n]  # noqa: E731
+    if get("company_fax"):  # honeypot
+        return jsonify(ok=True)
+    phone = re.sub(r"[^0-9]", "", get("phone", 40))
+    if phone.startswith("972"):
+        phone = "0" + phone[3:]
+    if not re.fullmatch(r"0\d{8,9}", phone):
+        return jsonify(ok=False, field="phone", error="מספר הטלפון לא תקין"), 400
+    if get("type") not in CAR_TYPES:
+        return jsonify(ok=False, error="bad type"), 400
+    if not _take([("car:" + client_ip(), int(os.environ.get("MAX_CAR_LEADS_PER_IP", "10")))]):
+        return jsonify(ok=False, error="יותר מדי פניות היום"), 429
+    car = get("car")
+    m = re.search(r"(19|20)\d\d$", car)
+    row = {"time": datetime.datetime.now().isoformat(timespec="seconds"), "lead_id": uuid.uuid4().hex[:8],
+           "lead_type": get("type"), "car": car, "year": m.group(0) if m else "", "page": get("page", 200),
+           "name": get("name", 80), "phone": phone, "age": get("age"), "coverage": get("coverage"), "amount": get("amount"),
+           "status": "new", "sold_to": "", "sold_price": ""}
+    new = not os.path.exists(CAR_LEADS_CSV)
+    with open(CAR_LEADS_CSV, "a", newline="", encoding="utf-8-sig") as f:
+        w = csv.DictWriter(f, fieldnames=CAR_FIELDS, extrasaction="ignore")
+        if new:
+            w.writeheader()
+        w.writerow(row)
+    if os.environ.get("LEAD_EMAIL_TO", "").strip():
+        labels = [("lead_type", "סוג"), ("car", "רכב"), ("name", "שם"), ("phone", "טלפון"), ("age", "גיל הנהג הצעיר"),
+                  ("coverage", "סוג ביטוח"), ("amount", "סכום מימון"), ("page", "עמוד"), ("time", "זמן"), ("lead_id", "מזהה")]
+        body = "\n".join(f"{lb}: {CAR_TYPES.get(row[k], row[k]) if k == 'lead_type' else row[k]}" for k, lb in labels if row.get(k))
+        threading.Thread(target=send_mail, args=(f"ליד {CAR_TYPES[row['lead_type']]} מתיק רכב: {car}", body), daemon=True).start()
+    return jsonify(ok=True)
+
+
+@app.get("/admin/car-leads.csv")
+def car_leads_csv():
+    token = os.environ.get("ADMIN_TOKEN", "").strip()
+    if not token or request.args.get("token") != token or not os.path.exists(CAR_LEADS_CSV):
+        abort(404)
+    with open(CAR_LEADS_CSV, encoding="utf-8-sig") as f:
+        data = f.read()
+    return app.response_class("\ufeff" + data, mimetype="text/csv",
+                              headers={"Content-Disposition": "attachment; filename=car_leads.csv"})
+
+
 @app.get("/r/<rid>")
 def saved_report(rid):
     if not re.fullmatch(r"[a-f0-9]{12}", rid):
