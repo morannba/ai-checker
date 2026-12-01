@@ -309,6 +309,66 @@ def api_car_lead():
     return jsonify(ok=True)
 
 
+# --- 510kdb.com leads (static site): regulatory-help requests, saved to CSV and mailed; columns ready for routing ---
+DEVICE_LEADS_CSV = os.path.join(DATA, "device_leads.csv")
+DEVICE_FIELDS = ["time", "lead_id", "name", "email", "company", "phone", "need", "timeline", "device", "page",
+                 "status", "sold_to", "sold_price"]
+DEVICE_ORIGINS = {o.strip() for o in os.environ.get("DEVICE_LEAD_ORIGINS", "https://510kdb.com,https://www.510kdb.com").split(",") if o.strip()}
+
+
+@app.after_request
+def device_cors(resp):
+    if request.path == "/api/device-lead" and request.headers.get("Origin") in DEVICE_ORIGINS:
+        resp.headers["Access-Control-Allow-Origin"] = request.headers["Origin"]
+        resp.headers["Access-Control-Allow-Methods"] = "POST, OPTIONS"
+        resp.headers["Access-Control-Allow-Headers"] = "Content-Type"
+        resp.headers["Vary"] = "Origin"
+    return resp
+
+
+@app.route("/api/device-lead", methods=["POST", "OPTIONS"])
+def api_device_lead():
+    if request.method == "OPTIONS":
+        return "", 204
+    p = request.get_json(silent=True) or {}
+    get = lambda k, n=120: re.sub(r"[\r\n\t]+", " ", str(p.get(k, "") or "")).strip()[:n]  # noqa: E731
+    if get("company_fax"):  # honeypot
+        return jsonify(ok=True)
+    email = get("email", 120).lower()
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[a-z]{2,}", email):
+        return jsonify(ok=False, field="email", error="Please enter a valid work email"), 400
+    if not _take([("device:" + client_ip(), int(os.environ.get("MAX_DEVICE_LEADS_PER_IP", "10")))]):
+        return jsonify(ok=False, error="Too many requests today"), 429
+    row = {"time": datetime.datetime.now().isoformat(timespec="seconds"), "lead_id": uuid.uuid4().hex[:8],
+           "name": get("name", 80), "email": email, "company": get("company", 120), "phone": get("phone", 40),
+           "need": get("need", 80), "timeline": get("timeline", 40), "device": get("device", 200), "page": get("page", 200),
+           "status": "new", "sold_to": "", "sold_price": ""}
+    new = not os.path.exists(DEVICE_LEADS_CSV)
+    with open(DEVICE_LEADS_CSV, "a", newline="", encoding="utf-8-sig") as f:
+        w = csv.DictWriter(f, fieldnames=DEVICE_FIELDS, extrasaction="ignore")
+        if new:
+            w.writeheader()
+        w.writerow(row)
+    if os.environ.get("LEAD_EMAIL_TO", "").strip():
+        labels = [("need", "צורך"), ("timeline", "מתי"), ("device", "מכשיר"), ("company", "חברה"), ("name", "שם"),
+                  ("email", "מייל"), ("phone", "טלפון"), ("page", "עמוד"), ("time", "זמן"), ("lead_id", "מזהה")]
+        body = "\n".join(f"{lb}: {row[k]}" for k, lb in labels if row.get(k))
+        threading.Thread(target=send_mail, args=(f"ליד 510kdb: {row['need'] or 'regulatory help'} ({row['company'] or email})",
+                                                 body, email), daemon=True).start()
+    return jsonify(ok=True)
+
+
+@app.get("/admin/device-leads.csv")
+def device_leads_csv():
+    token = os.environ.get("ADMIN_TOKEN", "").strip()
+    if not token or request.args.get("token") != token or not os.path.exists(DEVICE_LEADS_CSV):
+        abort(404)
+    with open(DEVICE_LEADS_CSV, encoding="utf-8-sig") as f:
+        data = f.read()
+    return app.response_class("\ufeff" + data, mimetype="text/csv",
+                              headers={"Content-Disposition": "attachment; filename=device_leads.csv"})
+
+
 @app.get("/admin/car-leads.csv")
 def car_leads_csv():
     token = os.environ.get("ADMIN_TOKEN", "").strip()
