@@ -313,7 +313,7 @@ def api_car_lead():
 DEVICE_LEADS_CSV = os.path.join(DATA, "device_leads.csv")
 DEVICE_FIELDS = ["time", "lead_id", "name", "email", "company", "phone", "need", "timeline", "device", "page",
                  "status", "sold_to", "sold_price"]
-DEVICE_ORIGINS = {o.strip() for o in os.environ.get("DEVICE_LEAD_ORIGINS", "https://510kdb.com,https://www.510kdb.com").split(",") if o.strip()}
+DEVICE_ORIGINS = {o.strip() for o in os.environ.get("DEVICE_LEAD_ORIGINS", "https://510kdb.com,https://www.510kdb.com,https://waterfilterdb.com,https://www.waterfilterdb.com").split(",") if o.strip()}
 
 
 @app.after_request
@@ -353,7 +353,7 @@ def api_device_lead():
         labels = [("need", "צורך"), ("timeline", "מתי"), ("device", "מכשיר"), ("company", "חברה"), ("name", "שם"),
                   ("email", "מייל"), ("phone", "טלפון"), ("page", "עמוד"), ("time", "זמן"), ("lead_id", "מזהה")]
         body = "\n".join(f"{lb}: {row[k]}" for k, lb in labels if row.get(k))
-        threading.Thread(target=send_mail, args=(f"ליד 510kdb: {row['need'] or 'regulatory help'} ({row['company'] or email})",
+        threading.Thread(target=send_mail, args=(f"ליד {'waterfilterdb' if row['need'].startswith('[water]') else '510kdb'}: {row['need'] or 'regulatory help'} ({row['company'] or email})",
                                                  body, email), daemon=True).start()
     return jsonify(ok=True)
 
